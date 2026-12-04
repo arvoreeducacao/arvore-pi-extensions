@@ -16,7 +16,7 @@
   "dependencies": {
     "jose": "^6.0.11",
     "parse-diff": "^0.11.1",
-    "ws": "^8.22.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

@@ -18,12 +18,16 @@
     "overrides": {
       "@earendil-works/pi-tui": "0.79.5",
       "axios@>=1.0.0 <1.20.0": "1.20.0",
+      "brace-expansion@>=5.0.0 <5.0.11": "5.0.11",
+      "cross-spawn@>=7.0.0 <7.1.0": "7.1.0",
       "follow-redirects@>=1.0.0 <1.16.2": "1.16.2",
       "nanoid@>=3.0.0 <3.3.18": "3.3.18",
       "postcss@>=8.0.0 <8.5.18": "8.5.18",
+      "protobufjs@>=7.0.0 <7.6.1": "7.6.1",
       "source-map-js@>=1.0.0 <1.2.2": "1.2.2",
       "undici@>=8.0.0 <8.12.2": "8.12.2",
       "vite@>=7.0.0 <7.3.7": "7.3.7",
+      "zod@>=4.0.0 <4.6.6": "4.6.6",
       "@earendil-works/pi-ai@latest": "0.80.3",
       "@earendil-works/pi-coding-agent@latest": "0.80.3",
       "@earendil-works/pi-agent-core@latest": "0.80.3"
