@@ -212,7 +212,7 @@ export async function userFromToken(accessToken: string): Promise<GithubUser> {
 
 export async function userInAllowedOrg(accessToken: string): Promise<boolean> {
   const { github } = getConfig();
-  if (!github.allowedOrg) return true;
+  if (!github.allowedOrg) return false;
   const wanted = github.allowedOrg.toLowerCase();
 
   const instRes = await fetch(`${GH_API}/user/installations`, {
@@ -232,7 +232,9 @@ export async function userInAllowedOrg(accessToken: string): Promise<boolean> {
     if (match) return true;
   }
 
-  const orgRes = await fetch(`${GH_API}/user/memberships/orgs/${github.allowedOrg}`, {
+  const orgRes = await fetch(
+    `${GH_API}/user/memberships/orgs/${encodeURIComponent(github.allowedOrg)}`,
+    {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: "application/vnd.github+json",
