@@ -34,8 +34,7 @@ const WEB_DIR = join(__dirname, "..", "web");
 
 const orgPrCache = new Map<string, { at: number; groups: Awaited<ReturnType<typeof searchOpenPullRequests>> }>();
 const ORG_PR_TTL_MS = 30_000;
-const repoPermCache = new Map<string, { at: number; permission: string }>();
-const REPO_PERM_TTL_MS = 60_000;
+const PERM_CHECK_CONCURRENCY = 8;
 
 async function cachedOrgPrs(org: string): Promise<Awaited<ReturnType<typeof searchOpenPullRequests>>> {
   const cached = orgPrCache.get(org);
@@ -49,19 +48,28 @@ async function hasRepoAccess(
   slug: string,
   login: string,
   level: RepoAccessLevel,
-  useCache = true,
 ): Promise<boolean> {
   if (!login || !isValidRepoSlug(slug)) return false;
-  const key = `${login.toLowerCase()}:${slug.toLowerCase()}`;
-  let perm: string;
-  const cached = useCache ? repoPermCache.get(key) : undefined;
-  if (cached && Date.now() - cached.at < REPO_PERM_TTL_MS) {
-    perm = cached.permission;
-  } else {
-    perm = await getUserRepoPermission(slug, login);
-    repoPermCache.set(key, { at: Date.now(), permission: perm });
-  }
+  const perm = await getUserRepoPermission(slug, login);
   return permissionSatisfies(perm, level);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const idx = next++;
+      if (idx >= items.length) break;
+      results[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -138,7 +146,6 @@ function pruneMaps(): void {
   const now = Date.now();
   for (const [k, v] of oauthStates) if (v.exp < now) oauthStates.delete(k);
   for (const [k, v] of deviceCodes) if (v.expiresAt < now) deviceCodes.delete(k);
-  for (const [k, v] of repoPermCache) if (now - v.at >= REPO_PERM_TTL_MS) repoPermCache.delete(k);
 }
 setInterval(pruneMaps, 60_000).unref();
 
@@ -299,11 +306,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (bridgeRepos.size === 0 && cfg.github.allowedOrg) {
         try {
           const allGroups = await cachedOrgPrs(cfg.github.allowedOrg);
-          const checks = await Promise.all(
-            allGroups.map(async (group) => ({
+          const checks = await mapWithConcurrency(
+            allGroups,
+            PERM_CHECK_CONCURRENCY,
+            async (group) => ({
               group,
               allowed: await hasRepoAccess(group.repo, claims.login, "read"),
-            })),
+            }),
           );
           const groups = checks.filter((c) => c.allowed).map((c) => c.group);
           sendJson(res, 200, { groups, errors: [] });
@@ -314,8 +323,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       }
 
       try {
-        const settled = await Promise.all(
-          [...bridgeRepos].map(async (slug) => {
+        const settled = await mapWithConcurrency(
+          [...bridgeRepos],
+          PERM_CHECK_CONCURRENCY,
+          async (slug) => {
             if (!(await hasRepoAccess(slug, claims.login, "read"))) {
               return { group: null, repo: slug, error: "forbidden" };
             }
@@ -324,7 +335,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             } catch (err) {
               return { group: null, repo: slug, error: String(err) };
             }
-          }),
+          },
         );
         const groups = settled.filter((s) => s.group).map((s) => s.group);
         const errors = settled
@@ -422,7 +433,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
           sendJson(res, 400, { error: "missing required fields" });
           return true;
         }
-        if (!(await hasRepoAccess(repo, claims.login, "read", false))) {
+        if (!(await hasRepoAccess(repo, claims.login, "write"))) {
           sendJson(res, 403, { error: "forbidden" });
           return true;
         }
@@ -445,7 +456,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
           sendJson(res, 400, { error: "missing required fields" });
           return true;
         }
-        if (!(await hasRepoAccess(repo, claims.login, "read", false))) {
+        if (!(await hasRepoAccess(repo, claims.login, "write"))) {
           sendJson(res, 403, { error: "forbidden" });
           return true;
         }
@@ -468,7 +479,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
           sendJson(res, 400, { error: "invalid request" });
           return true;
         }
-        if (!(await hasRepoAccess(repo, claims.login, "write", false))) {
+        if (!(await hasRepoAccess(repo, claims.login, "write"))) {
           sendJson(res, 403, { error: "forbidden" });
           return true;
         }
