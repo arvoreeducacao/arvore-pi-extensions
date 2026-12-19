@@ -1011,40 +1011,72 @@
       }
 
       function escapeHtml(s) {
-        return s
+        return String(s == null ? "" : s)
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;");
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
       }
 
       function escapeAttr(s) {
-        return escapeHtml(String(s == null ? "" : s)).replace(/"/g, "&quot;");
+        return escapeHtml(s);
+      }
+
+      function safeHttpUrl(raw) {
+        const str = String(raw == null ? "" : raw);
+        if (/[\u0000-\u001f\u007f"'<>`]/.test(str)) return null;
+        try {
+          const parsed = new URL(str);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+          return parsed.href;
+        } catch {
+          return null;
+        }
       }
 
       function renderMarkdown(src) {
         const blocks = [];
-        let s = String(src == null ? "" : src).replace(
-          /```(\w*)\n?([\s\S]*?)```/g,
-          (_, _lang, code) => {
+        const tokens = [];
+        const keep = (html) => {
+          tokens.push(html);
+          return `\u0001${tokens.length - 1}\u0001`;
+        };
+        let s = String(src == null ? "" : src)
+          .replace(/[\u0000\u0001]/g, "")
+          .replace(/```(\w*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
             blocks.push(
               `<pre class="md-code"><code>${escapeHtml(
                 code.replace(/\n$/, ""),
               )}</code></pre>`,
             );
             return `\u0000${blocks.length - 1}\u0000`;
+          });
+
+        s = s.replace(/`([^`]+)`/g, (_, code) =>
+          keep(`<code class="md-inline">${escapeHtml(code)}</code>`),
+        );
+
+        s = s.replace(
+          /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+          (match, label, url) => {
+            const safe = safeHttpUrl(url);
+            if (!safe) return match;
+            const labelHtml = escapeHtml(label).replace(
+              /\u0001(\d+)\u0001/g,
+              (_, idx) => tokens[Number(idx)],
+            );
+            return keep(
+              `<a href="${escapeAttr(safe)}" target="_blank" rel="noreferrer">${labelHtml}</a>`,
+            );
           },
         );
 
         s = escapeHtml(s);
 
         s = s
-          .replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>')
           .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-          .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
-          .replace(
-            /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-            '<a href="$2" target="_blank" rel="noreferrer">$1</a>',
-          );
+          .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>");
 
         s = s
           .split("\n")
@@ -1063,6 +1095,7 @@
           })
           .join("<br>");
 
+        s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => tokens[Number(i)]);
         return s.replace(
           /\u0000(\d+)\u0000(<br>)?/g,
           (_, i) => blocks[Number(i)],
@@ -1399,7 +1432,7 @@
           `<button id="pr-back">← PRs</button>` +
           `<span class="pr-num">#${pr.number}</span>` +
           `<span class="pr-banner-title">${escapeHtml(pr.title)}</span>` +
-          `<a href="${escapeHtml(pr.url)}" target="_blank" rel="noreferrer">open on GitHub ↗</a>` +
+          `<a href="${escapeAttr(safeHttpUrl(pr.url) || "#")}" target="_blank" rel="noreferrer">open on GitHub ↗</a>` +
           `<button id="pr-comments-toggle">Comments</button>` +
           `<button id="pr-merge">Merge…</button>` +
           `<button id="pr-start" class="${startCls}"${pr.started ? " disabled" : ""}>${startLabel}</button>`;

@@ -37,7 +37,7 @@ Install the App on the org/repos you want reviewable. Note the **App ID**,
 | `GITHUB_CLIENT_SECRET` | yes | App client secret |
 | `GITHUB_APP_PRIVATE_KEY` | yes | PEM contents (with real newlines or `\n`-escaped), **or** base64 of the PEM |
 | `PUBLIC_URL` | yes | e.g. `https://git-review.arvore.dev` |
-| `GITHUB_ALLOWED_ORG` | recommended | only members of this org can log in |
+| `GITHUB_ALLOWED_ORG` | yes | only members of this org can log in (startup fails if unset) |
 | `GITHUB_WEBHOOK_SECRET` | no | only if you wire webhooks later |
 | `PORT` | no | defaults to `8080` |
 | `SESSION_TTL_SEC` | no | browser session cookie lifetime, default 3600 |

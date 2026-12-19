@@ -18,11 +18,15 @@ import {
   getMergeStatus,
   getPrComments,
   getPrDiff,
+  getUserRepoPermission,
+  isValidRepoSlug,
   listPullRequests,
   mergePullRequest,
+  permissionSatisfies,
   postReviewComment,
   replyToComment,
   searchOpenPullRequests,
+  type RepoAccessLevel,
 } from "./github-pr.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -30,6 +34,7 @@ const WEB_DIR = join(__dirname, "..", "web");
 
 const orgPrCache = new Map<string, { at: number; groups: Awaited<ReturnType<typeof searchOpenPullRequests>> }>();
 const ORG_PR_TTL_MS = 30_000;
+const PERM_CHECK_CONCURRENCY = 8;
 
 async function cachedOrgPrs(org: string): Promise<Awaited<ReturnType<typeof searchOpenPullRequests>>> {
   const cached = orgPrCache.get(org);
@@ -37,6 +42,34 @@ async function cachedOrgPrs(org: string): Promise<Awaited<ReturnType<typeof sear
   const groups = await searchOpenPullRequests(org);
   orgPrCache.set(org, { at: Date.now(), groups });
   return groups;
+}
+
+async function hasRepoAccess(
+  slug: string,
+  login: string,
+  level: RepoAccessLevel,
+): Promise<boolean> {
+  if (!login || !isValidRepoSlug(slug)) return false;
+  const perm = await getUserRepoPermission(slug, login);
+  return permissionSatisfies(perm, level);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const idx = next++;
+      if (idx >= items.length) break;
+      results[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -250,14 +283,38 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (url.pathname === "/api/prs") {
-      const bridgeRepos = new Set<string>();
-      for (const s of sessionsFor(claims.sub)) for (const r of s.repos) bridgeRepos.add(r);
       const requested = url.searchParams.get("repo");
+      if (requested) {
+        if (!isValidRepoSlug(requested)) {
+          sendJson(res, 400, { error: "invalid repo" });
+          return true;
+        }
+        if (!(await hasRepoAccess(requested, claims.login, "read"))) {
+          sendJson(res, 403, { error: "forbidden" });
+          return true;
+        }
+      }
+
+      const bridgeRepos = new Set<string>();
+      for (const s of sessionsFor(claims.sub)) {
+        for (const r of s.repos) {
+          if (isValidRepoSlug(r)) bridgeRepos.add(r);
+        }
+      }
       if (requested) bridgeRepos.add(requested);
 
       if (bridgeRepos.size === 0 && cfg.github.allowedOrg) {
         try {
-          const groups = await cachedOrgPrs(cfg.github.allowedOrg);
+          const allGroups = await cachedOrgPrs(cfg.github.allowedOrg);
+          const checks = await mapWithConcurrency(
+            allGroups,
+            PERM_CHECK_CONCURRENCY,
+            async (group) => ({
+              group,
+              allowed: await hasRepoAccess(group.repo, claims.login, "read"),
+            }),
+          );
+          const groups = checks.filter((c) => c.allowed).map((c) => c.group);
           sendJson(res, 200, { groups, errors: [] });
         } catch (err) {
           sendJson(res, 200, { groups: [], errors: [{ repo: cfg.github.allowedOrg, error: String(err) }] });
@@ -266,14 +323,19 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       }
 
       try {
-        const settled = await Promise.all(
-          [...bridgeRepos].map(async (slug) => {
+        const settled = await mapWithConcurrency(
+          [...bridgeRepos],
+          PERM_CHECK_CONCURRENCY,
+          async (slug) => {
+            if (!(await hasRepoAccess(slug, claims.login, "read"))) {
+              return { group: null, repo: slug, error: "forbidden" };
+            }
             try {
               return { group: await listPullRequests(slug), error: null };
             } catch (err) {
               return { group: null, repo: slug, error: String(err) };
             }
-          }),
+          },
         );
         const groups = settled.filter((s) => s.group).map((s) => s.group);
         const errors = settled
@@ -289,8 +351,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (url.pathname === "/api/pr-diff") {
       const repo = url.searchParams.get("repo") || "";
       const number = Number(url.searchParams.get("number"));
-      if (!repo.includes("/") || !Number.isInteger(number) || number <= 0) {
+      if (!isValidRepoSlug(repo) || !Number.isInteger(number) || number <= 0) {
         sendJson(res, 400, { error: "invalid repo or number" });
+        return true;
+      }
+      if (!(await hasRepoAccess(repo, claims.login, "read"))) {
+        sendJson(res, 403, { error: "forbidden" });
         return true;
       }
       try {
@@ -305,8 +371,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (url.pathname === "/api/pr-comments") {
       const repo = url.searchParams.get("repo") || "";
       const number = Number(url.searchParams.get("number"));
-      if (!repo.includes("/") || !Number.isInteger(number) || number <= 0) {
+      if (!isValidRepoSlug(repo) || !Number.isInteger(number) || number <= 0) {
         sendJson(res, 400, { error: "invalid repo or number" });
+        return true;
+      }
+      if (!(await hasRepoAccess(repo, claims.login, "read"))) {
+        sendJson(res, 403, { error: "forbidden" });
         return true;
       }
       try {
@@ -321,12 +391,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (url.pathname === "/api/pr-merge-status") {
       const repo = url.searchParams.get("repo") || "";
       const number = Number(url.searchParams.get("number"));
-      if (!repo.includes("/") || !Number.isInteger(number) || number <= 0) {
+      if (!isValidRepoSlug(repo) || !Number.isInteger(number) || number <= 0) {
         sendJson(res, 400, { error: "invalid repo or number" });
         return true;
       }
       try {
         const status = await getMergeStatus(repo, number, claims.login);
+        if (!status) {
+          sendJson(res, 403, { error: "forbidden" });
+          return true;
+        }
         sendJson(res, 200, status);
       } catch (err) {
         sendJson(res, 500, { error: String(err) });
@@ -346,7 +420,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         const startLine =
           body.startLine === undefined || body.startLine === null ? undefined : Number(body.startLine);
         if (
-          !repo.includes("/") ||
+          !isValidRepoSlug(repo) ||
           !Number.isInteger(number) ||
           number <= 0 ||
           !path ||
@@ -357,6 +431,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
           (startLine !== undefined && (!Number.isInteger(startLine) || startLine <= 0 || startLine > line))
         ) {
           sendJson(res, 400, { error: "missing required fields" });
+          return true;
+        }
+        if (!(await hasRepoAccess(repo, claims.login, "write"))) {
+          sendJson(res, 403, { error: "forbidden" });
           return true;
         }
         const result = await postReviewComment(repo, number, { body: text, commitId, path, line, startLine });
@@ -374,8 +452,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         const number = Number(body.number);
         const commentId = Number(body.commentId);
         const text = String(body.body || "");
-        if (!repo.includes("/") || !Number.isInteger(number) || !Number.isInteger(commentId) || !text.trim()) {
+        if (!isValidRepoSlug(repo) || !Number.isInteger(number) || number <= 0 || !Number.isInteger(commentId) || !text.trim()) {
           sendJson(res, 400, { error: "missing required fields" });
+          return true;
+        }
+        if (!(await hasRepoAccess(repo, claims.login, "write"))) {
+          sendJson(res, 403, { error: "forbidden" });
           return true;
         }
         const result = await replyToComment(repo, number, commentId, text);
@@ -393,8 +475,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         const number = Number(body.number);
         const method = String(body.method || "squash") as "merge" | "squash" | "rebase";
         const deleteBranch = Boolean(body.deleteBranch);
-        if (!repo.includes("/") || !Number.isInteger(number) || !["merge", "squash", "rebase"].includes(method)) {
+        if (!isValidRepoSlug(repo) || !Number.isInteger(number) || number <= 0 || !["merge", "squash", "rebase"].includes(method)) {
           sendJson(res, 400, { error: "invalid request" });
+          return true;
+        }
+        if (!(await hasRepoAccess(repo, claims.login, "write"))) {
+          sendJson(res, 403, { error: "forbidden" });
           return true;
         }
         const result = await mergePullRequest(repo, number, { method, deleteBranch });

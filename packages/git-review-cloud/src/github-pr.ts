@@ -475,7 +475,46 @@ export async function replyToComment(
   return { htmlUrl: res.html_url || "" };
 }
 
-export async function getMergeStatus(slug: string, prNumber: number, viewerLogin: string): Promise<MergeStatus> {
+export type RepoAccessLevel = "read" | "write" | "admin";
+
+const PERMISSION_RANK: Record<string, number> = {
+  read: 1,
+  triage: 1,
+  write: 2,
+  maintain: 2,
+  admin: 3,
+};
+
+const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+export function isValidRepoSlug(slug: string): boolean {
+  if (!REPO_SLUG_RE.test(slug)) return false;
+  const [owner, name] = slug.split("/");
+  return owner !== "." && owner !== ".." && name !== "." && name !== "..";
+}
+
+export function permissionSatisfies(permission: string, required: RepoAccessLevel): boolean {
+  const rank = PERMISSION_RANK[permission.toLowerCase()] || 0;
+  return rank >= PERMISSION_RANK[required];
+}
+
+export async function getUserRepoPermission(slug: string, login: string): Promise<string> {
+  if (!login || !isValidRepoSlug(slug)) return "";
+  try {
+    return await repoPermissionForUser(slug, login);
+  } catch {
+    return "";
+  }
+}
+
+export async function getMergeStatus(
+  slug: string,
+  prNumber: number,
+  viewerLogin: string,
+): Promise<MergeStatus | null> {
+  if (!isValidRepoSlug(slug) || !viewerLogin) return null;
+  const perm = await getUserRepoPermission(slug, viewerLogin);
+  if (!permissionSatisfies(perm, "read")) return null;
   const [owner, name] = slug.split("/");
   const query =
     `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){` +
@@ -492,7 +531,6 @@ export async function getMergeStatus(slug: string, prNumber: number, viewerLogin
     } | null;
   }>(slug, query, { owner, name, number: prNumber });
   const pr = data.repository?.pullRequest;
-  const perm = await repoPermissionForUser(slug, viewerLogin).catch(() => "");
   return {
     state: pr?.state || "UNKNOWN",
     mergeable: pr?.mergeable || "UNKNOWN",
@@ -504,13 +542,13 @@ export async function getMergeStatus(slug: string, prNumber: number, viewerLogin
 }
 
 async function repoPermissionForUser(slug: string, login: string): Promise<string> {
-  if (!login) return "";
+  if (!login || !isValidRepoSlug(slug)) return "";
   const [owner, name] = slug.split("/");
-  const data = await restJson<{ permission?: string }>(
+  const data = await restJson<{ permission?: string; role_name?: string }>(
     slug,
-    `/repos/${owner}/${name}/collaborators/${login}/permission`,
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/collaborators/${encodeURIComponent(login)}/permission`,
   );
-  return data.permission || "";
+  return data.permission || data.role_name || "";
 }
 
 export async function mergePullRequest(

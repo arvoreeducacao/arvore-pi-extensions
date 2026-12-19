@@ -11,12 +11,12 @@ export interface Config {
     clientSecret: string;
     privateKey: string;
     webhookSecret: string;
-    allowedOrg: string | null;
+    allowedOrg: string;
   };
 }
 
 function required(name: string): string {
-  const value = process.env[name];
+  const value = process.env[name]?.trim();
   if (!value) throw new Error(`missing required env ${name}`);
   return value;
 }
@@ -48,7 +48,7 @@ export function getConfig(): Config {
       clientSecret: required("GITHUB_CLIENT_SECRET"),
       privateKey: decodePrivateKey(required("GITHUB_APP_PRIVATE_KEY")),
       webhookSecret: optional("GITHUB_WEBHOOK_SECRET"),
-      allowedOrg: process.env.GITHUB_ALLOWED_ORG || null,
+      allowedOrg: required("GITHUB_ALLOWED_ORG"),
     },
   };
   return cached;

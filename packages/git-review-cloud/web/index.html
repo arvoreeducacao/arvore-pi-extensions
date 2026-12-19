@@ -1420,14 +1420,28 @@
       }
 
       function escapeHtml(s) {
-        return s
+        return String(s == null ? "" : s)
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;");
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
       }
 
       function escapeAttr(s) {
-        return escapeHtml(String(s == null ? "" : s)).replace(/"/g, "&quot;");
+        return escapeHtml(s);
+      }
+
+      function safeHttpUrl(raw) {
+        const str = String(raw == null ? "" : raw);
+        if (/[\u0000-\u001f\u007f"'<>`]/.test(str)) return null;
+        try {
+          const parsed = new URL(str);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+          return parsed.href;
+        } catch {
+          return null;
+        }
       }
 
       const OCTICON_PATHS = {
@@ -1465,29 +1479,45 @@
 
       function renderMarkdown(src) {
         const blocks = [];
-        let s = String(src == null ? "" : src).replace(
-          /```(\w*)\n?([\s\S]*?)```/g,
-          (_, _lang, code) => {
+        let s = String(src == null ? "" : src)
+          .replace(/[\u0000\u0001]/g, "")
+          .replace(/```(\w*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
             blocks.push(
               `<pre class="md-code"><code>${escapeHtml(
                 code.replace(/\n$/, ""),
               )}</code></pre>`,
             );
             return `\u0000${blocks.length - 1}\u0000`;
-          },
-        );
+          });
 
         function inline(text) {
-          let t = escapeHtml(text);
-          t = t
-            .replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>')
+          const tokens = [];
+          const keep = (html) => {
+            tokens.push(html);
+            return `\u0001${tokens.length - 1}\u0001`;
+          };
+          let t = String(text == null ? "" : text).replace(/\u0001/g, "");
+          t = t.replace(/`([^`]+)`/g, (_, code) =>
+            keep(`<code class="md-inline">${escapeHtml(code)}</code>`),
+          );
+          t = t.replace(
+            /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+            (match, label, url) => {
+              const safe = safeHttpUrl(url);
+              if (!safe) return match;
+              const labelHtml = escapeHtml(label).replace(
+                /\u0001(\d+)\u0001/g,
+                (_, idx) => tokens[Number(idx)],
+              );
+              return keep(
+                `<a href="${escapeAttr(safe)}" target="_blank" rel="noreferrer">${labelHtml}</a>`,
+              );
+            },
+          );
+          t = escapeHtml(t)
             .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-            .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>")
-            .replace(
-              /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-              '<a href="$2" target="_blank" rel="noreferrer">$1</a>',
-            );
-          return t;
+            .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, "$1<em>$2</em>");
+          return t.replace(/\u0001(\d+)\u0001/g, (_, idx) => tokens[Number(idx)]);
         }
 
         const lines = s.split("\n");
@@ -2027,7 +2057,7 @@
           `<div class="pr-header-title">` +
           `<span class="pr-header-name">${escapeHtml(title)}</span>` +
           `<span class="pr-header-num">#${pr.number}</span>` +
-          `<a class="pr-header-gh" href="${escapeHtml(pr.url)}" target="_blank" rel="noreferrer" title="Open on GitHub">${octicon("link-external")}</a>` +
+          `<a class="pr-header-gh" href="${escapeAttr(safeHttpUrl(pr.url) || "#")}" target="_blank" rel="noreferrer" title="Open on GitHub">${octicon("link-external")}</a>` +
           `</div>` +
           `<div class="pr-header-sub">` +
           stateLabel +
