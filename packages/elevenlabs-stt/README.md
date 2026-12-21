@@ -49,5 +49,5 @@ Recorded microphone audio is sent to the ElevenLabs API for transcription. Recor
 ## Notes
 
 - Recordings shorter than 400ms are ignored.
-- Uses the `scribe_v2` model with automatic language detection.
+- Uses the `scribe_v3` model with automatic language detection.
 - Requires interactive (TUI) mode for the shortcut and editor insertion.

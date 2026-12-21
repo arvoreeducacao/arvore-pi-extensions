@@ -8,7 +8,7 @@ import { listInputDevices } from "./devices.js";
 
 const DEFAULT_SHORTCUT: KeyId = process.platform === "darwin" ? "ctrl+alt+r" : "ctrl+alt+t";
 const STATUS_KEY = "elevenlabs-stt";
-const MODEL_ID = "scribe_v2";
+const MODEL_ID = "scribe_v3";
 const API_URL = "https://api.elevenlabs.io/v1/speech-to-text";
 const MIN_RECORDING_MS = 400;
 const DEVICE_ENTRY_TYPE = "elevenlabs-stt-device";
